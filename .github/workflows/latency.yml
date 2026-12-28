@@ -1,0 +1,17 @@
+# Run by hand: measures the live service from a GitHub-hosted runner.
+name: latency
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: curl -s https://heron-golden-records.dailyjobs.workers.dev/cdn-cgi/trace | grep -E "colo|loc"
+      - run: node scripts/latency.mjs
+        env:
+          BASE_URL: https://heron-golden-records.dailyjobs.workers.dev
+          AGENT_TOKEN: ${{ secrets.AGENT_TOKEN }}

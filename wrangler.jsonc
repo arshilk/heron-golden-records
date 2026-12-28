@@ -3,6 +3,9 @@
   "main": "src/worker.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
+  // Members and care managers are in Colorado and Utah. The database is in western North America,
+  // and the service runs next to it so a read costs one short hop.
+  "placement": { "region": "aws:us-west-2" },
   // Invocation logs would record full URLs. Only our own structured lines are kept.
   "observability": { "logs": { "enabled": true, "invocation_logs": false } },
   "vars": {
@@ -10,7 +13,7 @@
     "AS_OF_DATE": "2026-12-28"
   },
   "d1_databases": [
-    { "binding": "DB_HERON_POINT", "database_name": "heron-point-golden", "database_id": "4d46b33f-58fd-456d-ad6f-4316c8967115", "migrations_dir": "migrations" }
+    { "binding": "DB_HERON_POINT", "database_name": "heron-point-golden-us", "database_id": "47dc428c-9841-42f0-adf9-8a164a2a4d16", "migrations_dir": "migrations" }
   ],
   // Per caller, per Cloudflare location: 200 requests in 10 seconds.
   "ratelimits": [{ "name": "LIMITER", "namespace_id": "4859", "simple": { "limit": 200, "period": 10 } }]

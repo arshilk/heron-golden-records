@@ -9,6 +9,7 @@ import { hashOf, sha256 } from "./hash.ts";
 import { ingest, rebuild } from "./ingest.ts";
 import { isoDate, isoTime } from "./validate.ts";
 import { metrics, present, status, statusPage } from "./views.ts";
+import type { Status } from "./views.ts";
 
 export interface Config {
   /** One database per tenant. A principal can only ever reach its own. */
@@ -62,6 +63,7 @@ export function createApp(getConfig: (env: any) => Config) {
     c.set("config", config);
     c.set("requestId", crypto.randomUUID());
     await next();
+    c.header("server-timing", `app;dur=${Date.now() - started}`);
     c.header("x-request-id", c.get("requestId"));
     c.header("x-content-type-options", "nosniff");
     c.header("referrer-policy", "no-referrer");
@@ -115,8 +117,15 @@ export function createApp(getConfig: (env: any) => Config) {
     if (!row || (p.role === "care_manager" && row.care_manager !== p.name)) throw fail(404, "Member not found");
     return row;
   };
-  const everyStatus = (c: Context<Env>) =>
-    Promise.all(Object.entries(c.get("config").databases).map(([tenant, db]) => status(db, tenant)));
+  // Status counts scan the table and need no token, so each instance runs them at most once every 10 seconds.
+  let cached: { at: number; value: Status[] } | undefined;
+  const everyStatus = async (c: Context<Env>) => {
+    if (!cached || Date.now() - cached.at > 10_000) {
+      const value = await Promise.all(Object.entries(c.get("config").databases).map(([tenant, db]) => status(db, tenant)));
+      cached = { at: Date.now(), value };
+    }
+    return cached.value;
+  };
 
   app.get("/", route("/"), (c) => c.json({
     service: "heron-golden-records",

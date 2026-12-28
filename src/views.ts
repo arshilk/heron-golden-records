@@ -80,7 +80,7 @@ export function statusPage(all: Status[]) {
 <style>body{font:16px/1.5 system-ui;max-width:1000px;margin:2rem auto;padding:0 1rem;color:#1c2430}h2{margin-top:2.5rem}
 .scroll{overflow-x:auto}table{border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:.35rem .8rem .35rem 0;border-bottom:1px solid #d9dee5;white-space:nowrap}
 dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:.8rem}dt{font-size:13px;color:#56616f}dd{margin:0;font-size:1.4rem;font-weight:600}</style>
-<h1>Golden record service status</h1><p>Counts only. This page never shows member data.</p>
+<h1>Golden record service status</h1><p>Counts only. This page never shows member data and can be up to 10 seconds old.</p>
 ${all.map((s) => `<h2>${esc(s.tenant)}</h2>
 <p>${s.last_ingest ? `Last ingest: ${esc(s.last_ingest.source)} at ${esc(s.last_ingest.finished_at)}.` : "Nothing ingested yet."}
 ${s.snapshot ? `Snapshot ${esc(s.snapshot.snapshot_date)}: ${esc(s.snapshot.received)} of ${esc(s.snapshot.expected)} pages${s.snapshot.complete ? "" : " (incomplete)"}.` : ""}</p>
