@@ -69,9 +69,19 @@ Send `Authorization: Bearer <token>`.
 
 **The boost does not change today's order.** Mateo confirmed COL-E and GSD both end on 2026-12-31. Every open gap is inside the window, so all rise equally. It matters once measures have different end dates.
 
-**Why the weight is worked out at read time:** days left change every day while the member does not. Storing it would mean rewriting every record each night and would leave stale ranks if that job failed. The cost is that each request reads the care manager's whole eligible panel: tens of members in the sample, about 10,000 for 239,000 members across 24 care managers.
+**Why the weight is worked out at read time:** days left change every day while the member does not. Storing it would mean rewriting every record each night and would leave stale ranks if that job failed. The cost is that each request ranks the care manager's whole eligible panel, about 10,000 members at full size. The database does the ranking and returns 20 rows. On a test panel of 7,043 callable members that took 142 ms at the median and 191 ms at worst (15 requests, inside the service).
 
 **Tuning without a redeploy:** `PATCH /v1/admin/deadline` with any of `{"enabled": false, "weight": 3, "window_days": 14, "measure_year_end": {"GSD": "2026-12-31"}}`. It applies on the next read.
+
+## Loading the full export before the huddle
+
+Put the export files in a folder and run `BASE_URL=... ADMIN_TOKEN=... npm run ingest -- <folder>`. The script refuses an export with missing pages, sends 500 rows per request with four workers, and retries. If it stops, run it again: finished rows are left alone.
+
+**Measured:** 24,000 generated members loaded into a separate copy of the live setup in 22 seconds. At that rate 239,000 take about 4 minutes. That is an estimate; the full size has not been run. Pulling 4,780 pages from the source at 5 requests a second adds at least 16 minutes.
+
+**Go-live step:** the demo pins today to 2026-12-28. Remove `AS_OF_DATE` from `wrangler.jsonc` and deploy, so the list uses the real date in Colorado.
+
+**Fallback.** Start as soon as the batch lands. One hour before the huddle, check `/status`. If the snapshot is not complete, care managers work from the list they use today, checked against current opt-outs and deaths. A half-loaded panel would show 20 valid names, but not the right 20.
 
 ## Read path under agent traffic
 
@@ -133,7 +143,7 @@ CI also builds the Docker image, ingests, restarts the container, ingests again 
 
 ## Cut list
 
-- Scheduled pulls from the source API. Exports are posted by `npm run ingest`.
+- Scheduled pulls from the source API. Exports are loaded with `npm run ingest`.
 - A queue. Ingest is synchronous, one page per request.
 - Fuzzy matching. Only exact name and birth year are flagged.
 - A way for a reviewer to clear a sticky opt-out or merge two keys.

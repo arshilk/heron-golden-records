@@ -55,6 +55,8 @@ function panel(c: Context<Env>, required: boolean): string | null {
   return asked;
 }
 
+/** Today where the members are. In UTC the date would flip during their afternoon. */
+const planToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Denver" }).format(new Date());
 const daysSince = (at: string, asOf: string) => Math.floor((Date.parse(`${asOf}T00:00:00Z`) - Date.parse(at)) / 86_400_000);
 
 export function createApp(getConfig: (env: any) => Config) {
@@ -209,24 +211,32 @@ export function createApp(getConfig: (env: any) => Config) {
   app.get("/v1/today", route("/v1/today"), need("admin", "care_manager", "agent"), async (c) => {
     const p = c.get("principal");
     const cm = panel(c, true);
-    const asOf = c.get("config").asOf ?? new Date().toISOString().slice(0, 10);
+    const asOf = c.get("config").asOf ?? planToday();
     const cutoff = new Date(Date.parse(`${asOf}T00:00:00Z`) - COOLDOWN_DAYS * 86_400_000).toISOString();
     const db = c.get("db");
     const settings = await readSettings(db, p.tenant);
-    const { results } = await db.prepare(`SELECT * FROM members WHERE tenant_id=? AND care_manager=? AND contact_allowed=1 AND open_gap_count>0
-        AND reachable=1 AND contact_phone=1 AND (last_contact_at IS NULL OR last_contact_at<?)
-      ORDER BY open_gap_count DESC, risk_tier DESC, last_contact_at, member_key`).bind(p.tenant, cm, cutoff).all<any>();
-    // The query returns the existing priority order. The sort is stable, so members with equal points keep it.
-    const ranked = results.map((row) => {
-      const open = (JSON.parse(row.gaps) as { measure: string; status: string }[]).filter((g) => g.status === "open")
-        .map((g) => ({ measure: g.measure, days_left: daysLeft(settings, g.measure, asOf), points: gapPoints(settings, g.measure, asOf) }));
-      return { row, open, points: open.reduce((sum, g) => sum + g.points, 0) };
-    }).sort((a, b) => b.points - a.points);
+    const eligible = `tenant_id=?1 AND care_manager=?2 AND contact_allowed=1 AND open_gap_count>0
+      AND reachable=1 AND contact_phone=1 AND (last_contact_at IS NULL OR last_contact_at<?3)`;
+    // Ranked inside the database, so a panel of 10,000 still sends back only 20 rows.
+    const special = Object.fromEntries(Object.keys(settings.measure_year_end).map((m) => [m, gapPoints(settings, m, asOf)]));
+    const [list, count] = await db.batch([
+      db.prepare(`SELECT *, (SELECT sum(coalesce((SELECT w.value FROM json_each(?4) w WHERE w.key=json_extract(g.value,'$.measure')), ?5))
+            FROM json_each(members.gaps) g WHERE json_extract(g.value,'$.status')='open') AS points
+          FROM members WHERE ${eligible}
+          ORDER BY points DESC, open_gap_count DESC, risk_tier DESC, last_contact_at, member_key LIMIT ?6`)
+        .bind(p.tenant, cm, cutoff, JSON.stringify(special), gapPoints(settings, "", asOf), DAILY_CAPACITY),
+      db.prepare(`SELECT count(*) n FROM members WHERE ${eligible}`).bind(p.tenant, cm, cutoff),
+    ]);
+    const ranked = list.results.map((row) => ({
+      row, points: row.points as number,
+      open: (JSON.parse(row.gaps) as { measure: string; status: string }[]).filter((g) => g.status === "open")
+        .map((g) => ({ measure: g.measure, days_left: daysLeft(settings, g.measure, asOf), points: gapPoints(settings, g.measure, asOf) })),
+    }));
     return c.json({
-      care_manager: cm, as_of: asOf, callable: ranked.length, returned: Math.min(ranked.length, DAILY_CAPACITY),
+      care_manager: cm, as_of: asOf, callable: count.results[0].n, returned: ranked.length,
       deadline_weight: settings,
       ranking: "gap points (1 per open gap, plus the weight if its measure year ends inside the window), then higher risk tier, then longest since contact",
-      data: ranked.slice(0, DAILY_CAPACITY).map(({ row, open, points }, i) => ({
+      data: ranked.map(({ row, open, points }, i) => ({
         rank: i + 1, points,
         reasons: [
           ...open.map((g) => `${g.measure} open${g.points > 1 ? `, measure year ends in ${g.days_left} days` : ""}`),
@@ -243,7 +253,7 @@ export function createApp(getConfig: (env: any) => Config) {
     const p = c.get("principal");
     const cm = panel(c, true);
     const limit = limitParam(c, DAILY_CAPACITY, 100);
-    const asOf = c.get("config").asOf ?? new Date().toISOString().slice(0, 10);
+    const asOf = c.get("config").asOf ?? planToday();
     const cutoff = new Date(Date.parse(`${asOf}T00:00:00Z`) - COOLDOWN_DAYS * 86_400_000).toISOString();
     const db = c.get("db");
     const [list, counts] = await db.batch([
