@@ -45,6 +45,7 @@ Send `Authorization: Bearer <token>`.
 | Endpoint | Who | Purpose |
 |---|---|---|
 | `GET /v1/worklist?care_manager=Brooks%20T.&limit=20` | all | Ranked members with reasons, and counts of who was left out and why |
+| `GET /v1/today?care_manager=Brooks%20T.` | all | Today's 20 calls for one care manager |
 | `GET /v1/members?care_manager=&gap=GSD&limit=&cursor=` | all | List and filter |
 | `GET /v1/members/{id}` | all | Lookup by opaque ID, safe to bookmark |
 | `POST /v1/members/lookup` `{"member_key": "SYN-M-…"}` | all | Find a member by source key |
@@ -52,11 +53,25 @@ Send `Authorization: Bearer <token>`.
 | `GET /v1/members/{id}/audit` | admin | Which fields changed, when, by whom |
 | `POST /v1/ingest/members`, `/v1/ingest/claims` | admin | One export page as the body |
 | `GET /v1/admin/rejected`, `/v1/admin/review` | admin | Dead letters; records needing a person |
+| `GET`, `PATCH /v1/admin/deadline` | admin | Read, tune or switch off the deadline weight |
 | `POST /v1/sessions` | all | Swap a key for a 15-minute session. Required for care managers |
 
 `/healthz`, `/readyz`, `/status`, `/status.json` and `/metrics` are open. They show counts only.
 
 **Privacy.** `member_key` is a member identifier, so it goes in a request body, never a URL. Logs hold the route pattern, status, time, tenant and role: no IDs, names or query strings. Agents do not receive last name, phone, birth year or `member_key`. Outcomes accept no free text. Responses are `no-store` because workstations are shared.
+
+## Today's 20
+
+`/v1/today` returns up to 20 members for one care manager to call. It uses the worklist's rules and adds two things:
+
+- **Deadline weight.** An open gap is worth 1 point, plus 2 if its measure year ends in under 30 days. So one closing gap outranks two that have time left. Ties keep the existing order: risk tier, then longest since contact.
+- **Phone only.** Members without a usable, permitted phone number are left out. They stay visible in `/v1/worklist`.
+
+**The boost does not change today's order.** Mateo confirmed COL-E and GSD both end on 2026-12-31. Every open gap is inside the window, so all rise equally. It matters once measures have different end dates.
+
+**Why the weight is worked out at read time:** days left change every day while the member does not. Storing it would mean rewriting every record each night and would leave stale ranks if that job failed. The cost is that each request reads the care manager's whole eligible panel: tens of members in the sample, about 10,000 for 239,000 members across 24 care managers.
+
+**Tuning without a redeploy:** `PATCH /v1/admin/deadline` with any of `{"enabled": false, "weight": 3, "window_days": 14, "measure_year_end": {"GSD": "2026-12-31"}}`. It applies on the next read.
 
 ## Read path under agent traffic
 
@@ -100,7 +115,7 @@ Lookups meet the target from the US with almost no room to spare, and most of th
 
 ## Tests run
 
-21 tests (`npm test`): replay, shuffled order, claims before members, event-time wins, sticky safety fields, claim reversal, dead letters, worklist exclusions and order, outcome idempotency, restart, tenant isolation, roles, session expiry, no member data in logs, paging and rate limiting.
+26 tests (`npm test`): replay, shuffled order, claims before members, event-time wins, sticky safety fields, claim reversal, dead letters, worklist exclusions and order, outcome idempotency, restart, tenant isolation, roles, session expiry, no member data in logs, paging, rate limiting, and the today's-20 ranking pinned on a small fixture.
 
 CI also builds the Docker image, ingests, restarts the container, ingests again and fails if any count differs. The same double ingest was run against the live service.
 
