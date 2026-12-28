@@ -5,6 +5,7 @@ import { HTTPException } from "hono/http-exception";
 import { bearer, createSession, keyPrincipal, sessionPrincipal } from "./auth.ts";
 import type { ApiKey, Principal, Role } from "./auth.ts";
 import type { Db } from "./db.ts";
+import { applyChange, daysLeft, gapPoints, readSettings, writeSettings } from "./deadline.ts";
 import { hashOf, sha256 } from "./hash.ts";
 import { ingest, rebuild } from "./ingest.ts";
 import { isoDate, isoTime } from "./validate.ts";
@@ -53,6 +54,8 @@ function panel(c: Context<Env>, required: boolean): string | null {
   if (!asked && required) throw fail(400, "care_manager is required, for example ?care_manager=Brooks%20T.");
   return asked;
 }
+
+const daysSince = (at: string, asOf: string) => Math.floor((Date.parse(`${asOf}T00:00:00Z`) - Date.parse(at)) / 86_400_000);
 
 export function createApp(getConfig: (env: any) => Config) {
   const app = new Hono<Env>();
@@ -132,8 +135,8 @@ export function createApp(getConfig: (env: any) => Config) {
     open: ["GET /healthz", "GET /readyz", "GET /status", "GET /status.json", "GET /metrics"],
     with_token: [
       "POST /v1/sessions", "GET /v1/members?care_manager=&gap=&limit=&cursor=", "GET /v1/members/{id}", "POST /v1/members/lookup {member_key}",
-      "GET /v1/worklist?care_manager=&limit=", "POST /v1/members/{id}/outcomes {outcome, occurred_at}", "GET /v1/members/{id}/audit",
-      "POST /v1/ingest/members", "POST /v1/ingest/claims", "GET /v1/admin/rejected", "GET /v1/admin/review",
+      "GET /v1/today?care_manager=", "GET /v1/worklist?care_manager=&limit=", "POST /v1/members/{id}/outcomes {outcome, occurred_at}", "GET /v1/members/{id}/audit",
+      "POST /v1/ingest/members", "POST /v1/ingest/claims", "GET /v1/admin/rejected", "GET /v1/admin/review", "GET, PATCH /v1/admin/deadline",
     ],
   }));
   app.get("/healthz", route("/healthz"), (c) => c.json({ status: "ok" }));
@@ -199,6 +202,41 @@ export function createApp(getConfig: (env: any) => Config) {
   app.get("/v1/members/:id", route("/v1/members/:id"), need("admin", "care_manager", "agent"), async (c) => {
     if (c.req.param("id")!.startsWith("SYN-")) throw fail(400, "Use the opaque id here. To find it from a member_key, POST it to /v1/members/lookup.");
     return c.json(present(await member(c), c.get("principal")));
+  });
+
+  // The call list for today. Same eligibility as the worklist, plus a phone we may and can call.
+  // The deadline weight is worked out here, at read time: it changes with the date, not with the member.
+  app.get("/v1/today", route("/v1/today"), need("admin", "care_manager", "agent"), async (c) => {
+    const p = c.get("principal");
+    const cm = panel(c, true);
+    const asOf = c.get("config").asOf ?? new Date().toISOString().slice(0, 10);
+    const cutoff = new Date(Date.parse(`${asOf}T00:00:00Z`) - COOLDOWN_DAYS * 86_400_000).toISOString();
+    const db = c.get("db");
+    const settings = await readSettings(db, p.tenant);
+    const { results } = await db.prepare(`SELECT * FROM members WHERE tenant_id=? AND care_manager=? AND contact_allowed=1 AND open_gap_count>0
+        AND reachable=1 AND contact_phone=1 AND (last_contact_at IS NULL OR last_contact_at<?)
+      ORDER BY open_gap_count DESC, risk_tier DESC, last_contact_at, member_key`).bind(p.tenant, cm, cutoff).all<any>();
+    // The query returns the existing priority order. The sort is stable, so members with equal points keep it.
+    const ranked = results.map((row) => {
+      const open = (JSON.parse(row.gaps) as { measure: string; status: string }[]).filter((g) => g.status === "open")
+        .map((g) => ({ measure: g.measure, days_left: daysLeft(settings, g.measure, asOf), points: gapPoints(settings, g.measure, asOf) }));
+      return { row, open, points: open.reduce((sum, g) => sum + g.points, 0) };
+    }).sort((a, b) => b.points - a.points);
+    return c.json({
+      care_manager: cm, as_of: asOf, callable: ranked.length, returned: Math.min(ranked.length, DAILY_CAPACITY),
+      deadline_weight: settings,
+      ranking: "gap points (1 per open gap, plus the weight if its measure year ends inside the window), then higher risk tier, then longest since contact",
+      data: ranked.slice(0, DAILY_CAPACITY).map(({ row, open, points }, i) => ({
+        rank: i + 1, points,
+        reasons: [
+          ...open.map((g) => `${g.measure} open${g.points > 1 ? `, measure year ends in ${g.days_left} days` : ""}`),
+          `risk tier ${row.risk_tier ?? "unknown"}`,
+          row.last_contact_at ? `last contacted ${daysSince(row.last_contact_at, asOf)} days ago` : "never contacted",
+          ...(row.enrollment_status === "pending" ? ["confirm enrollment, it is pending"] : []),
+        ],
+        member: present(row, p),
+      })),
+    });
   });
 
   app.get("/v1/worklist", route("/v1/worklist"), need("admin", "care_manager", "agent"), async (c) => {
@@ -307,6 +345,15 @@ export function createApp(getConfig: (env: any) => Config) {
       flagged: flagged.results.map((r) => ({ id: r.id, flags: JSON.parse(r.flags).filter((f: string) => f.startsWith("review:")) })),
       possible_duplicates: dupes.results.map((r) => ({ ids: JSON.parse(r.ids), reason: "same name and birth year, different member_key" })),
     });
+  });
+  // Tune or switch off the deadline weight without a redeploy. Takes effect on the next read.
+  app.get("/v1/admin/deadline", route("/v1/admin/deadline"), need("admin"), async (c) => c.json(await readSettings(c.get("db"), c.get("principal").tenant)));
+  app.patch("/v1/admin/deadline", route("/v1/admin/deadline"), need("admin"), async (c) => {
+    const p = c.get("principal");
+    const next = applyChange(await readSettings(c.get("db"), p.tenant), await jsonBody(c));
+    if (typeof next === "string") throw fail(422, next);
+    await writeSettings(c.get("db"), p.tenant, next, p.name);
+    return c.json(next);
   });
   return app;
 }
