@@ -1,0 +1,6 @@
+node_modules
+.wrangler
+.secrets
+*.db
+*.db-*
+.DS_Store
