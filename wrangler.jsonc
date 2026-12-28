@@ -1,0 +1,17 @@
+{
+  "name": "heron-golden-records",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  // Invocation logs would record full URLs. Only our own structured lines are kept.
+  "observability": { "logs": { "enabled": true, "invocation_logs": false } },
+  "vars": {
+    "TENANTS": { "heron-point": "DB_HERON_POINT" },
+    "AS_OF_DATE": "2026-12-28"
+  },
+  "d1_databases": [
+    { "binding": "DB_HERON_POINT", "database_name": "heron-point-golden", "database_id": "4d46b33f-58fd-456d-ad6f-4316c8967115", "migrations_dir": "migrations" }
+  ],
+  // Per caller, per Cloudflare location: 200 requests in 10 seconds.
+  "ratelimits": [{ "name": "LIMITER", "namespace_id": "4859", "simple": { "limit": 200, "period": 10 } }]
+}
